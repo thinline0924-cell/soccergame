@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>街の模型 試作</title>
+<meta name="claude:search" content="サッカークラブのオーナーが街の要人を握り、試合を動かす戦略ゲームの画面試作。白い建築模型の港町を回して眺め、病院や警察署などの拠点を選び、試合の夜を同じ街の上で見る。City strategy game prototype, architectural scale model, football club owner.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="view" aria-label="街の模型。ドラッグで回転、ホイールやピンチで拡大"></canvas>
+<div id="labels"></div>
+
+<header>
+  <h1>サルディオ</h1>
+  <p id="when">第7週 金曜</p>
+</header>
+
+<section id="score" hidden aria-live="polite">
+  <div class="line"><b>SCサルディオ</b><output id="goals">0 - 0</output><b>モンテクラロ</b><time id="clock">0分</time></div>
+  <p id="call"></p>
+</section>
+
+<aside id="panel" hidden></aside>
+
+<div id="decide" hidden></div>
+
+<footer>
+  <button id="reset" type="button">最初から</button>
+  <button id="go" type="button">試合の夜へ</button>
+</footer>
+<p id="wait">模型を組み立てています</p>
+<script type="module" src="main.js"></script>
+</body>
+</html>
