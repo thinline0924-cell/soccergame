@@ -64,6 +64,7 @@ export const oval = (x, z, a, b, n = 48, e = 1) => Array.from({ length: n }, (_,
 });
 
 /* ---------- 立体 ---------- */
+const pits = [];                             // 競技場の内側(低いまま保つ)
 const heights = [];                          // 陰り用の高さの記録
 export class Mass {
   constructor() { this.p = []; this.n = []; this.w = []; }
@@ -148,7 +149,6 @@ export const onLand = (p, m = 0) => {
 
 /* ---------- 拠点 ---------- */
 export const sites = {
-  stadium: { at: [-13, 20], keep: [17, 14.5], top: 7 },
   referee: { at: [-46, 8], keep: [6.4, 5.4], top: 5.6 },
   hospital: { at: [-42, -25], keep: [7.4, 6], top: 8 },
   press: { at: [12, -21], keep: [4.6, 4.6], top: 14 },
@@ -156,10 +156,21 @@ export const sites = {
   casino: { at: [25, 30], keep: [6.2, 5.8], top: 6.4 },
   port: { at: [51, -14], keep: [8, 8.5], top: 7.5 },
 };
+for (const s of Object.values(sites)) s.yard = { x: s.at[0], z: s.at[1] + s.keep[1] + .9, w: s.keep[0] * 2 - 1 };
+sites.port.yard = { x: 45, z: -9.6, w: 8 };
+// 4つのクラブ。a, b は客席の内側の半径、e と n で形を変える
+export const stadia = [
+  { at: [-13, 20], a: 8.2, b: 6, e: .72, n: 64 },
+  { at: [30, -32], a: 7.4, b: 5.2, e: .16, n: 64 },
+  { at: [-21, -8], a: 7.4, b: 6.6, e: 1, n: 64 },
+  { at: [-44, 33], a: 8.6, b: 6.4, e: 1, n: 8 },
+];
+const ROOM = 4.3;
+export const TIERS = 21;
 const church = [-4, -36];
 const roads = [
   [[-13, 20], [-46, 8]], [[-46, 8], [-42, -25]], [[-13, 20], [25, 30]], [[-13, 20], [-9, -10], church],
-  [[-9, -10], [-42, -25]], [[-13, 20], [4, 4], [12, -21], church], [[12, -21], [34, -8]], [[34, -8], [51, -14]],
+  [[-46, 8], [-44, 33]], [[12, -21], [30, -32]], [[-13, 20], [4, 4], [12, -21], church], [[12, -21], [34, -8]], [[34, -8], [51, -14]],
   [[25, 30], [23, 7], [34, -8]], [[-65, 27], [-13, 20]], [[-13, 20], [-20, 45]],
 ];
 
@@ -212,31 +223,31 @@ function landmarks() {
   return m;
 }
 
-function stadium() {
-  const [x, z] = sites.stadium.at, body = new Mass(), seats = new Mass(), grassA = new Mass(), grassB = new Mass(), line = new Mass(), lamp = new Mass();
-  const o = (k, dx = 0) => oval(x, z, 14.2 * k + dx, 11.4 * k + dx, 72, .72);
-  const I = o(.7), M1 = o(.83), M2 = o(.85), O = o(1);
-  body.strip(O, 0, O, 4.6, 'out', true); body.strip(I, 0, I, .5, 'in');
-  seats.strip(I, .5, M1, 1.8, 'up'); body.strip(M1, 1.8, M1, 2.5, 'in'); body.strip(M1, 2.5, M2, 2.5, 'up'); seats.strip(M2, 2.5, O, 4.6, 'up');
-  const RI = o(.83), RO = o(1.05);
-  body.strip(RI, 5.7, RO, 5.1, 'up'); body.strip(RI, 5.55, RO, 4.95, 'down'); body.strip(RI, 5.55, RI, 5.7, 'in'); body.strip(RO, 4.95, RO, 5.1, 'out');
-  for (let i = 0; i < 72; i += 2) { const p = o(1.03)[i]; body.box(p[0], p[1], .22, .22, 0, 5, 0, false); }
-  heights.push([O, 3.6]); heights.push([I, 0]);
-  const pw = 16, pd = 10;
-  body.cap(I, .03);
-  for (let i = 0; i < 10; i++) (i % 2 ? grassA : grassB).prism(rect(x - pw / 2 + (i + .5) * pw / 10, z, pw / 10, pd), 0, .08, false, false);
-  const ln = (a, b, w, d) => line.prism(rect(x + a, z + b, w, d), .08, .1, false, false), t = .11;
-  ln(0, -4.7, 15.2, t); ln(0, 4.7, 15.2, t); for (const s of [-1, 1]) { ln(7.6 * s, 0, t, 9.4); ln(5.4 * s, 0, t, 5.4); ln(6.5 * s, 2.7, 2.2, t); ln(6.5 * s, -2.7, 2.2, t); } ln(0, 0, t, 9.4);
-  line.strip(oval(x, z, 1.35, 1.35, 40), .1, oval(x, z, 1.25, 1.25, 40), .1, 'up');
-  const pylons = [[-13.6, -11.4], [13.6, -11.4], [-13.6, 11.4], [13.6, 11.4]].map(([a, b]) => [x + a, z + b]);
-  for (const [a, b] of pylons) { body.box(a, b, .4, .4, 0, 9, 0, false); lamp.box(a, b, 2.1, .35, 8.6, 10, Math.atan2(z - b, x - a) + Math.PI / 2, false); }
-  return { body, seats, grassA, grassB, line, lamp, pylons };
+function stadium({ at: [x, z], a, b, e, n }) {
+  const base = new Mass(), tiers = new Mass(), grassA = new Mass(), grassB = new Mass(), line = new Mass(), lamp = new Mass(), cuts = [];
+  const o = d => oval(x, z, a + d, b + d, n, e).map(p => n === 8 ? [x + (p[0] - x) * Math.cos(Math.PI / 8) - (p[1] - z) * Math.sin(Math.PI / 8), z + (p[0] - x) * Math.sin(Math.PI / 8) + (p[1] - z) * Math.cos(Math.PI / 8)] : p);
+  base.prism(o(ROOM), 0, .12, false, false); base.cap(o(0), .14);
+  // 客席は勝点の数だけ見せる。1段ずつ外へ広がる
+  for (let k = 0; k < TIERS; k++) {
+    const I = o(k * .16), O = o(2.2 + k * .09), y = .12 + k * .36, t = y + .36;
+    tiers.strip(I, y, I, t, 'in'); tiers.strip(I, t, O, t, 'up'); tiers.strip(O, y, O, t, 'out'); tiers.strip(O, t - .07, o(2.2 + k * .09 + .1), t, 'down'); cuts.push(tiers.p.length / 3);
+  }
+  heights.push([o(2.4), 1.6]); pits.push([x, z, a - .4, b - .4]);
+  const pw = 11.2, pd = 7.2, ln = (u, v, w, d) => line.prism(rect(x + u, z + v, w, d), .2, .22, false, false), t = .1;
+  for (let i = 0; i < 8; i++) (i % 2 ? grassA : grassB).prism(rect(x - pw / 2 + (i + .5) * pw / 8, z, pw / 8, pd), .12, .2, false, false);
+  ln(0, -3.3, 10.6, t); ln(0, 3.3, 10.6, t); ln(0, 0, t, 6.6); for (const s of [-1, 1]) { ln(5.3 * s, 0, t, 6.6); ln(3.8 * s, 0, t, 3.6); ln(4.55 * s, 1.8, 1.5, t); ln(4.55 * s, -1.8, 1.5, t); }
+  line.strip(oval(x, z, 1, 1, 32), .22, oval(x, z, .9, .9, 32), .22, 'up');
+  const pylons = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([u, v]) => [x + u * (a + 2.9), z + v * (b + 2.9)]);
+  for (const [u, v] of pylons) { base.box(u, v, .34, .34, 0, 8.6, 0, false); lamp.box(u, v, 1.8, .3, 8.2, 9.4, Math.atan2(z - v, x - u) + Math.PI / 2, false); }
+  return { base, tiers, cuts, grassA, grassB, line, lamp, pylons };
 }
 
 export function build() {
   const city = new Mass(), trees = [];
   const clear = (p, m = 0) => {
     for (const s of Object.values(sites)) if (Math.abs(p[0] - s.at[0]) < s.keep[0] + m && Math.abs(p[1] - s.at[1]) < s.keep[1] + m) return false;
+    for (const s of Object.values(sites)) if (Math.abs(p[0] - s.yard.x) < s.yard.w / 2 + .6 + m && p[1] > s.yard.z - 1 - m && p[1] < s.yard.z + 4 + m) return false;
+    for (const s of stadia) if (Math.abs(p[0] - s.at[0]) < s.a + ROOM + m && Math.abs(p[1] - s.at[1]) < s.b + ROOM + m) return false;
     return Math.hypot(p[0] - church[0], p[1] - church[1]) > 6 + m;
   };
   const roadDist = p => Math.min(...roads.map(l => lineDist(p, l)));
@@ -277,7 +288,7 @@ export function build() {
     const a = l[i], b = l[i + 1], n = Math.floor(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5), dx = (b[0] - a[0]) / n, dz = (b[1] - a[1]) / n, k = .62 / Math.hypot(dx, dz);
     for (let j = 1; j < n; j++) for (const s of [-1, 1]) { const p = [a[0] + dx * j - dz * k * s, a[1] + dz * j + dx * k * s]; if (onLand(p, .5) && clear(p, .1) && rnd() < .85) trees.push([...p, rr(.24, .36)]); }
   }
-  return { city, trees, marks: landmarks(), stadium: stadium() };
+  return { city, trees, marks: landmarks(), grounds: stadia.map(stadium) };
 }
 
 /* ---------- 陰り:高さの地図をぼかして、低い所ほど暗くする ---------- */
@@ -288,8 +299,7 @@ export function shade() {
     const v = Math.round(Math.min(1, y / HMAX) * 255); g.fillStyle = `rgb(${v},${v},${v})`; g.beginPath();
     P.forEach((p, i) => g[i ? 'lineTo' : 'moveTo']((p[0] + W / 2) * S, (p[1] + D / 2) * S)); g.fill();
   }
-  // スタジアムの内側は低いまま保つ
-  const st = sites.stadium.at; g.fillStyle = '#000'; g.beginPath(); g.ellipse((st[0] + W / 2) * S, (st[1] + D / 2) * S, 10 * S, 8 * S, 0, 0, 7); g.fill();
+  g.fillStyle = '#000'; for (const [x, z, a, b] of pits) { g.beginPath(); g.ellipse((x + W / 2) * S, (z + D / 2) * S, a * S, b * S, 0, 0, 7); g.fill(); }
   const src = g.getImageData(0, 0, w, h).data;
   const blur = r => {
     let a = new Float32Array(w * h), b = new Float32Array(w * h);

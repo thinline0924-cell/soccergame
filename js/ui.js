@@ -1,171 +1,230 @@
-// 画面の進行。ルールは engine.js、街の表示は view.js。
+// 画面の進行。ルールは engine.js、相手は bot.js、街の表示は view.js。
 import * as E from './engine.js';
-import { view } from './view.js';
-import { SITES, PLACE, NATURE, HOW, AFFAIR, ORIGIN, ME, RIVAL } from './data.js';
+import { decide } from './bot.js';
+import { view, art } from './view.js';
+import { SITES, PLACE, CARD, CLUB } from './cards.js';
 
-const $ = id => document.getElementById(id);
-const load = (k, d) => { try { return JSON.parse(localStorage.getItem('fue/' + k)) ?? d; } catch { return d; } };
-const store = (k, v) => { try { v === null ? localStorage.removeItem('fue/' + k) : localStorage.setItem('fue/' + k, JSON.stringify(v)); } catch { /* 保存できない環境でも遊べる */ } };
-const COLOR = { [RIVAL]: '#141a17', 'ポルト・アレーナ': '#2f7f86', 'ヴィラ・ネーラ': '#5b6670', 'カステル・ロッソ': '#b03a26', 'ラグーナ': '#e9ece8' };
+const $ = id => document.getElementById(id), ME = 0;
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem('fue2/' + k)) ?? d; } catch { return d; } };
+const store = (k, v) => { try { v === null ? localStorage.removeItem('fue2/' + k) : localStorage.setItem('fue2/' + k, JSON.stringify(v)); } catch { /* 保存できない環境でも遊べる */ } };
+const meta = Object.assign({ papers: [], fast: false }, load('meta', {}));
 
-let G = null, M = null, cur = null, note = null, run = null, sum = null, sureGo = false;
-const meta = Object.assign({ runs: 0, papers: [], writer: false, priest: false, tip: false }, load('meta', {}));
-const save = () => store('save', G);
+let G = null, D = null, run = 0, sel = null, picks = [], bet = null, goal = null, answer = null, hurry = null;
+const hue = s => `style="background:${CLUB[s].color};color:${CLUB[s].ink}"`, club = s => `<span class="club" ${hue(s)}>${CLUB[s].name}</span>`;
+const wait = ms => new Promise(r => { const id = setTimeout(done, meta.fast ? ms * .4 : ms); function done() { clearTimeout(id); hurry = null; r(); } hurry = done; });
 
-/* ---------- 街への反映 ---------- */
+/* ---------- 表示用の写し。出来事に合わせて少しずつ進める ---------- */
+const sync = () => { D = { sites: structuredClone(G.sites), pts: G.seats.map(p => p.pts), ev: G.seats.map(p => p.ev + p.gain), inv: G.inv, market: G.market.map(c => ({ ...c })), week: G.week }; paint(); };
 function paint() {
-  const next = G && E.invHere(G) ? E.guess(G) : [];
-  view.show(Object.fromEntries(['stadium', ...SITES].map(k => {
-    if (k === 'stadium') return [k, { s: 'own', text: 'スタジアム' }];
-    const p = G?.people[k], word = p && E.own(p) && p.grudge >= 50 ? (p.grudge >= 75 ? ' 限界' : ' 恨み') : '';
-    return [k, { s: p?.holder || '', text: PLACE[k].name + word, next: !M && next.includes(k) }];
-  })));
-  view.inv(G && E.invHere(G) ? G.inv.at : null);
-  if (G) $('tag-inv').textContent = `捜査官 ${G.inv.name}`;
-  const s = $('status'); s.hidden = !G || !!M || !!G.over; if (!G) return;
-  s.innerHTML = [['週', `${G.week}<small>/${E.WEEKS}</small>`], ['資金', `${G.money}<small>万</small>`, G.money < 0], ['順位', G.results.length ? `${E.rank(G)}<small>位</small>` : '–'], ['証拠', `${Math.min(G.file.length, E.PAGES)}<small>/${E.PAGES}</small>`, G.file.length >= E.PAGES - 1], ['残り', `${G.hands}<small>手</small>`, 0, 1]]
-    .map(c => `<div class="${c[2] ? 'bad' : c[3] ? 'hand' : ''}"><span>${c[0]}</span><b>${c[1]}</b></div>`).join('');
+  view.show(D);
+  const mine = goal?.kind === 'site';
+  for (const k of SITES) { const S = D.sites[k], o = S.own; view.tag(k, `${PLACE[k].name}${S.n.map((n, i) => n ? `<i ${hue(i)}>${n}</i>` : '').join('')}`, mine && goal.ok(k) ? 'aim' : '', o === null ? '' : CLUB[o].color, o === null ? '' : CLUB[o].ink); }
+  CLUB.forEach((c, i) => view.tag('s' + i, c.name, 'home', c.color, c.ink)); view.tag('inv', '捜査官', 'inv');
+  const now = G.phase === 'city' && !G.over ? G.wait[0] : null, order = E.ranking({ seats: G.seats.map((p, i) => ({ ...p, pts: D.pts[i] })) });
+  const most = Math.max(...D.ev);
+  $('owners').innerHTML = `<div class="wk"><span>週</span><b>${D.week}<small>/${E.WEEKS}</small></b></div>` + CLUB.map((c, i) => `<button type="button" id="own-${i}" data-s="${i}" class="${now === i ? 'now' : ''}"><u ${hue(i)}>${order.indexOf(i) + 1}</u><span>${c.name}</span><b>${D.pts[i]}<small>点</small></b><em class="${most && D.ev[i] === most ? 'most' : ''}">証拠 ${D.ev[i]}</em></button>`).join('') + '<button type="button" id="menu-b">メニュー</button>';
+  $('owners').querySelectorAll('[data-s]').forEach(b => b.onclick = () => info('s' + b.dataset.s)); $('menu-b').onclick = () => side('menu');
 }
-function bar() {
-  const b = $('bar'); b.hidden = !G || !!G.over || !!sum || G.caught;
-  if (b.hidden) return;
-  b.innerHTML = M ? `<button id="go" type="button">${M.over ? '日曜の清算へ' : '早送り'}</button>`
-    : `<button id="go" type="button">${sureGo ? `${G.hands}手残して試合へ` : '土曜の試合へ'}</button>` + [['news', '報せ'], ['table', '順位表'], ['file', '証拠'], ['help', 'メニュー']].map(x => `<button type="button" id="b-${x[0]}">${x[1]}</button>`).join('');
-  $('go').onclick = M ? (M.over ? sunday : skip) : () => { if (G.hands && !sureGo) { sureGo = true; bar(); } else kick(); };
-  if (!M) for (const k of ['news', 'table', 'file', 'help']) $('b-' + k).onclick = () => open(cur?.k === k ? null : k);
-}
+const say = t => { const e = $('toast'); e.hidden = !t; e.innerHTML = t || ''; };
 
-/* ---------- 書面 ---------- */
-const locked = () => G && (G.caught || sum);
-function open(k, keep) {
-  if (M && !sum) return;
-  if (locked() && k !== 'caught' && k !== 'sum') return;
-  if (!keep) note = null; sureGo = false;
-  cur = k ? { k } : null; draw(); bar();
-  const at = k && (SITES.includes(k) || k === 'stadium' || k === 'inv') ? k : G?.squad.some(p => p.id === k) ? 'stadium' : null;
-  view.choose(at, !!k); view.look(at);
-}
-const head = (t, back) => `<div class="top"><h2>${t}</h2>${back === 0 ? '' : `<button type="button" class="x" id="close">${back || '閉じる'}</button>`}</div>`;
-const dl = rows => `<dl>${rows.filter(Boolean).map(r => `<div><dt>${r[0]}</dt><dd>${r[1]}</dd></div>`).join('')}</dl>`;
-const told = () => note ? `<p class="done ${note.tone}">${note.text}</p>` : '';
-const ways = t => { const o = E.options(G, t); return o.length ? `<div class="ways">${o.map(w => `<button type="button" id="way-${w.id}" data-way="${w.id}" class="${w.kill ? 'kill' : ''}" ${w.no ? 'disabled' : ''}><b>${w.label}</b><span>${w.no || w.text}</span><i>${[w.cost ? w.cost + '万' : '', w.no ? '' : w.odds || ''].filter(Boolean).join('　')}</i></button>`).join('')}</div>` : ''; };
-const standings = () => `<table><thead><tr><th></th><th>クラブ</th><th>勝-分-敗</th><th>差</th><th>点</th></tr></thead><tbody>${E.ranking(G).map((t, i) => `<tr class="${t.me ? 'me' : ''}"><td>${i + 1}</td><td>${t.name}</td><td>${t.w}-${t.d}-${t.l}</td><td>${t.gd > 0 ? '+' : ''}${t.gd}</td><td>${t.p}</td></tr>`).join('')}</tbody></table>`;
-const list = a => `<ul class="news">${a.map(n => `<li class="${n.tone || ''}">${n.at ? `<button type="button" data-at="${n.at}">${n.text}</button>` : `<p>${n.text}</p>`}</li>`).join('')}</ul>`;
+/* ---------- 札 ---------- */
+const nums = k => { const c = CARD[k]; return k === 'proof' ? '' : `<span class="nums"><i>街<b>${c.put ?? (c.free ? '効' : '–')}</b></i><i>試合<b>${c.pow ?? (k === 'photo' ? '効' : '–')}</b></i></span>`; };
+const face = (k, x = '') => `<img src="${art[k]}" alt="" draggable="false"><strong>${CARD[k].name}</strong>${nums(k)}${CARD[k].ev ? `<em>証拠+${CARD[k].ev}</em>` : ''}${x}`;
+const tell = k => { const c = CARD[k]; if (k === 'proof') return '出すことも、伏せることもできない。最後に一番多い者が逮捕される。'; return [c.free ? `街:${c.city}` : c.put === null ? '街には出せない' : `街:駒を${c.put}つ置く。${c.city ? c.city + '。' : ''}`, k === 'kill' ? '試合には伏せられない' : `試合:${[c.pow ? `力${c.pow}` : '', c.game || ''].filter(Boolean).join('。') || '力0'}`, c.ev ? `使うと証拠が${c.ev}枚増える` : ''].filter(Boolean).map(t => `<span>${t}</span>`).join(''); };
 
-const PAGE = {
-  news: () => head(`第${G.week}週 月曜`) + list(G.news.length ? G.news : [{ text: '街は静かだ。' }]) + (G.week === 1 ? `<p class="note rule">土曜までに3手打てる。街の拠点を選び、そこにいる人間を探り、握る。スタジアムでは選手を扱う。</p>` : ''),
-  table: () => head('順位表') + standings() + `<p class="note">${E.WEEKS}週を終えて首位なら優勝。最終節の相手は${RIVAL}。</p>` + (G.results.length ? `<h3>これまでの試合</h3><ul class="res">${G.results.map(r => `<li><span>第${r.week}節 ${r.home ? '' : '敵地'}</span><span>${r.opp}</span><b>${r.a} - ${r.b}</b></li>`).join('')}</ul>` : ''),
-  file: () => head('証拠') + `<p class="note">${E.PAGES}枚そろうと逮捕される。</p><ol class="file">${Array.from({ length: E.PAGES }, (_, i) => G.file[i] ? `<li class="has"><b>${G.file[i].text}</b><span>第${G.file[i].week || 1}週</span></li>` : '<li></li>').join('')}</ol>`,
-  help: () => head('メニュー') + dl([['握る', '買えば早いが金が続く限り。脅すには弱みが要り、恨みが積もる。恩は返事が翌週になる。'], ['恨み', '積もるほど裏切り、捜査官に口を割る。使うたび、少しずつ積もる。宥めれば下がる。'], ['捜査官', '赤い駒。毎週、赤い下線のついた場所のどれかを訪ねる。'], ['証拠', `${E.PAGES}枚で逮捕。握っている者を身代わりに差し出せば続けられるが、次は残る証拠が増える。`], ['金', '日曜に負の残高が2週続くと破産する。'], ['保存', '一手ごとに、このブラウザへ自動で残る。']]) + `<div class="ways one"><button type="button" id="quit"><b>題名の画面へ</b></button></div>`,
-  stadium: () => {
-    const f = E.fixture(G), o = G.table[f.i], c = E.forecast(G), pc = v => Math.round(v * 100);
-    return head('スタジアム') + told() + `<h3>第${G.week}節 ${f.home ? 'ホーム' : '敵地'}</h3><p class="who">${o.name}</p>
-      <div class="odds"><i style="flex:${pc(c.win)}">勝ち ${pc(c.win)}%</i><i style="flex:${pc(c.draw)}">${pc(c.draw)}%</i><i style="flex:${pc(c.lose)}">負け ${pc(c.lose)}%</i></div>${ways('stadium')}
-      <h3>主力の5人</h3><ul class="men">${G.squad.map(p => `<li><button type="button" id="man-${p.id}" data-man="${p.id}" class="${p.holder}"><span>${p.pos}</span><b>${p.name}</b><em>${'■'.repeat(p.skill)}<s>${'■'.repeat(5 - p.skill)}</s></em><small>${p.out ? '欠場' : E.own(p) ? '握っている' : p.holder === 'rival' ? '敵の手' : p.pend ? '返事待ち' : ''}</small></button></li>`).join('')}</ul>`;
-  },
-  inv: () => { const g = E.guess(G); return head(`捜査官 ${G.inv.name}`) + told() + `<p class="note">首都から来た。${G.inv.no > 1 ? '前任者が死んだ理由を、まだ調べている。' : 'サッカーは見ない。'}</p>` + dl([['いる場所', PLACE[G.inv.at].name], ['次は', G.inv.stall ? '足止めされている' : g.map(s => PLACE[s].name).join(' か '), ]]) + (cur.pick ? `<h3>どこへ向かわせるか</h3><div class="ways one">${cur.pick.map(s => `<button type="button" id="to-${s}" data-to="${s}"><b>${PLACE[s].name}</b></button>`).join('')}</div>` : ways('inv')); },
-  caught: () => { const h = E.held(G); return head('令状が出た', 0) + `<p class="who">証拠が${E.PAGES}枚そろった。</p><p class="note">${h.length ? '誰かが、全部自分のしたことだと言えばいい。言わせられるのは、あなたが握っている者だけだ。' : '代わりに差し出せる者は、もういない。'}</p><div class="ways one">${h.map(p => `<button type="button" id="give-${p.site}" data-give="${p.site}"><b>${E.full(p)}</b><span>${HOW[p.how]}</span></button>`).join('')}<button type="button" id="surrender" class="kill"><b>${h.length ? '自分で出頭する' : '連行される'}</b></button></div>`; },
-  sum: () => head('日曜の清算', 0) + `<p class="big">${sum.a} - ${sum.b}</p><p class="note">${sum.home ? '' : '敵地 '}${sum.opp}</p>` + (sum.text.length ? list(sum.text.map(t => ({ at: null, text: t[1], tone: t[2] }))) : '') + `<h3>金</h3>` + dl([...sum.money.map(m => [m[0], `${m[1] > 0 ? '+' : ''}${m[1]}万`]), ['残高', `<b>${G.money}万</b>`]]).replace('<dl>', '<dl class="cash">') + `<h3>他の試合</h3><ul class="res">${sum.others.map(o => `<li><span>${o[0]}</span><b>${o[1]} - ${o[2]}</b><span>${o[3]}</span></li>`).join('')}</ul><h3>順位</h3>${standings()}<button type="button" id="on" class="cta">${G.over ? '翌朝の新聞' : '月曜へ'}</button>`,
-  origin: () => head('誰として始めるか', '戻る') + Object.entries(ORIGIN).map(([k, o]) => { const no = o.lock && !meta[k]; return `<button type="button" class="origin" id="as-${k}" data-as="${k}" ${no ? 'disabled' : ''}><b>${o.name}</b>${no ? `<span>${o.lock}</span>` : `<span>${o.text}</span>${o.perk.map(x => `<em>${x}</em>`).join('')}`}</button>`; }).join(''),
-  papers: () => head('過去の一面', '戻る') + (meta.papers.length ? `<ul class="old">${meta.papers.map((p, i) => `<li><button type="button" id="old-${i}" data-old="${i}"><b>${p.head}</b><span>${ORIGIN[p.origin].name}　第${p.week}週　${p.score}</span></button></li>`).join('')}</ul>` : '<p class="note">まだ一枚もない。</p>'),
-};
-function person() {
-  const k = cur.k, p = E.target(G, k), man = !!p.pos;
-  if (p.holder === 'gone') return head(PLACE[k].name) + told() + `<p class="who">空席</p><p class="note">${p.killed ? `${p.name}の葬儀は済んだ。` : `${p.name}の行き先は、誰も知らない。`}後任は${p.left > 1 ? '再来週までに決まる' : '来週決まる'}。</p>`;
-  const state = E.own(p) ? HOW[p.how] : p.holder === 'rival' ? `${RIVAL}が握っている` : p.pend ? '恩を売り、返事を待っている' : '誰のものでもない';
-  return head(man ? p.name : PLACE[k].name, man ? 'スタジアムへ' : '') + told() + `<p class="who">${man ? `${p.pos}　主力` : E.full(p)}</p>${man ? '' : `<p class="note">${PLACE[k].role}</p>`}`
-    + dl([['いま', `<mark class="${p.holder}">${state}</mark>`], E.own(p) && ['胸の内', E.mood(p)], ['性格', p.known ? NATURE[p.nature].name : '分からない'], man ? ['事情', E.own(p) ? AFFAIR[p.affair].fix : p.known ? AFFAIR[p.affair].name : '分からない'] : ['弱み', p.known ? p.weak : '分からない'], man && p.out ? ['状態', `あと${p.out}週出られない`] : 0]) + ways(k);
+function tray(title, body, act = '', cls = '') {
+  const t = $('tray'); t.hidden = false; t.className = cls;
+  t.innerHTML = `<div class="say"><div>${title}</div><nav>${act}</nav></div>${body}`; requestAnimationFrame(() => view.tray(t.hidden ? 0 : t.offsetHeight));
 }
+const handHtml = (on, can) => `<div class="hand">${G.seats[ME].hand.map(c => `<button type="button" class="card ${c.k} ${on(c) ? 'on' : ''} ${can(c) ? '' : 'no'}" id="c-${c.id}" data-c="${c.id}">${face(c.k)}</button>`).join('')}</div>`;
+const cardOf = id => G.seats[ME].hand.find(c => c.id === id);
+
+/* ---------- 自分の番 ---------- */
+const ask = () => new Promise(r => { answer = c => { answer = null; goal = null; sel = null; say(''); $('tray').querySelectorAll('nav button,.bet button,.card').forEach(b => b.disabled = true); $('tray').classList.add('idle'); if (c.card) $('c-' + c.card)?.remove(); if (['inv', 'blame'].includes(G.phase)) tray('<b>日曜</b>', ''); view.look(null); $('info').hidden = true; paint(); r(c); }; draw(); });
+const need = (id, t, f) => { const b = $(id); if (b) b.onclick = f; return b; };
+const owners = (list, id) => `<div class="who4">${list.map(i => `<button type="button" id="${id}-${i}" ${hue(i)}>${CLUB[i].name}<small>${D.pts[i]}点　証拠${D.ev[i]}</small></button>`).join('')}</div>`;
 function draw() {
-  const p = $('panel'); p.hidden = !cur; document.body.classList.toggle('open', !!cur); if (!cur) return;
-  p.innerHTML = (PAGE[cur.k] || person)(); p.scrollTop = 0;
-  const on = (q, f) => p.querySelectorAll(q).forEach(b => b.onclick = () => f(b));
-  on('#close', () => { if (cur.k === 'origin' || cur.k === 'papers') { cur = null; title(); } else open(G.squad.some(q => q.id === cur.k) ? 'stadium' : null); });
-  on('[data-way]', b => { const o = E.options(G, cur.k).find(x => x.id === b.dataset.way); if (o.pick) { cur.pick = o.pick; draw(); } else doAct(cur.k, o.id); });
-  on('[data-to]', b => doAct('inv', 'lure', b.dataset.to));
-  on('[data-at]', b => { view.choose(b.dataset.at, true); view.look(b.dataset.at); });
-  on('[data-man]', b => open(b.dataset.man));
-  on('[data-give]', b => { const t = E.betray(G, b.dataset.give); save(); paint(); note = null; if (G.over) return ending(); cur = null; if (G.done) { sum = null; monday(t); } else { G.news.unshift({ text: t, at: b.dataset.give, tone: 'bad' }); save(); open('news'); } });
-  on('#surrender', () => { E.finish(G, 'arrest'); ending(); });
-  on('#on', () => { sum = null; if (G.over) ending(); else if (G.caught) open('caught'); else monday(); });
-  on('#quit', () => { G = null; title(); });
-  on('[data-as]', b => begin(b.dataset.as));
-  on('[data-old]', b => front(meta.papers[b.dataset.old], true));
+  if (!answer) return;
+  const p = G.seats[ME], c = sel && cardOf(sel), foe = E.rival(G, ME);
+  goal = null;
+  if (G.phase === 'toss') {
+    tray(c ? `<b>${CARD[c.k].name}</b>${tell(c.k)}` : '<b>港の力。1枚捨てる</b>', handHtml(x => x.id === sel, () => true), c ? '<button type="button" id="ok" class="main">捨てる</button>' : '');
+    need('ok', 0, () => answer?.({ card: sel }));
+  } else if (G.phase === 'city') {
+    const left = E.TURNS - G.order.slice(0, G.turn % 4).filter(i => i === ME).length - Math.floor(G.turn / 4), can = x => E.canPlay(G, ME, x), ok = c && can(c), d = c && CARD[c.k];
+    if (ok && !d.free) goal = { kind: 'site', ok: () => true };
+    tray(c ? `<b>${d.name}</b>${tell(c.k)}${goal ? '<span class="cue">置く場所を街から選ぶ</span>' : ''}` : `<b>街に札を出す。あと${left}枚</b><span>残した札から2枚を、土曜の${CLUB[foe].name}戦に伏せる</span>`,
+      handHtml(x => x.id === sel, can), (ok && d.free && !d.aim ? '<button type="button" id="ok" class="main">使う</button>' : '') + '<button type="button" id="pass">見送る</button>');
+    if (ok && d.aim) { $('tray').querySelector('nav').insertAdjacentHTML('afterbegin', owners([1, 2, 3], 'aim')); for (const i of [1, 2, 3]) need('aim-' + i, 0, () => answer?.({ t: 'play', card: sel, aim: i })); }
+    need('ok', 0, () => answer?.({ t: 'play', card: sel })); need('pass', 0, () => answer?.({ t: 'pass' }));
+    drag(can);
+  } else if (G.phase === 'hide') {
+    const free = x => x.k !== 'proof' && x.k !== 'kill', side2 = E.matches(G).find(m => !m.includes(ME)), cs = E.holds(G, ME, 'casino');
+    tray(c ? `<b>${CARD[c.k].name}</b>${tell(c.k)}` : `<b>土曜の${CLUB[foe].name}戦に、2枚まで伏せる</b><span>基本の力は${E.BASE}。${E.holds(G, foe, 'hospital') ? '病院を敵に握られ、1下がる。' : ''}引き分けは${E.holds(G, ME, 'referee') ? 'こちらの勝ち。' : E.holds(G, foe, 'referee') ? '相手の勝ち。' : 'そのまま引き分け。'}</span>`,
+      (cs ? `<div class="bet"><span>賭場の力。もう一方の試合で勝つのは</span>${side2.map(i => `<button type="button" id="bet-${i}" class="${bet === i ? 'on' : ''}" ${hue(i)}>${CLUB[i].name}</button>`).join('')}</div>` : '') + handHtml(x => picks.includes(x.id), free), `<button type="button" id="ok" class="main">${picks.length ? picks.length + '枚伏せる' : '伏せずに試合へ'}</button>`);
+    if (cs) for (const i of side2) need('bet-' + i, 0, () => { bet = bet === i ? null : i; draw(); });
+    need('ok', 0, () => { const r = { t: 'hide', cards: picks, bet }; picks = []; bet = null; answer?.(r); });
+  } else if (G.phase === 'inv') {
+    goal = { kind: 'site', ok: k => k !== G.inv }; tray('<b>警察署の力。捜査官を向かわせる</b><span>着いた場所を握る者に、証拠が1枚増える</span><span class="cue">行き先を街から選ぶ</span>', '');
+  } else if (G.phase === 'blame') {
+    tray('<b>新聞社の力。証拠1枚を誰に回すか</b><span>あなたは今週、証拠を' + p.gain + '枚受け取る</span>', '', owners([1, 2, 3], 'to') + '<button type="button" id="pass">回さない</button>');
+    for (const i of [1, 2, 3]) need('to-' + i, 0, () => answer?.({ seat: i })); need('pass', 0, () => answer?.({ seat: null }));
+  } else if (G.phase === 'draft') return market(true);
+  $('tray').querySelectorAll('[data-c]').forEach(b => b.onclick = () => tap(+b.dataset.c));
+  paint();
 }
-function doAct(k, id, arg) {
-  const had = G.people[k]?.holder; note = E.act(G, k, id, arg); save(); paint();
-  if (G.caught) return open('caught');
-  open(k === 'inv' && !E.invHere(G) ? 'news' : k, true);
-  if (G.people[k]?.holder === 'own' && (had !== 'own' || id === 'use' || id.startsWith('bet'))) view.pulse(k);
+function tap(id) {
+  const c = cardOf(id); if (!c) return;
+  if (G.phase === 'hide' && c.k !== 'proof' && c.k !== 'kill') { if (picks.includes(id)) { picks = picks.filter(x => x !== id); sel = null; } else { if (picks.length === E.HIDE) picks.shift(); picks.push(id); sel = id; } } else sel = sel === id ? null : id;
+  draw();
+}
+// 札を指でつかんで、街へ落とす
+function drag(can) {
+  $('tray').querySelectorAll('[data-c]').forEach(b => {
+    b.onpointerdown = e => {
+      const id = +b.dataset.c, c = cardOf(id), x0 = e.clientX, y0 = e.clientY; if (!can(c) || CARD[c.k].free) return; let g = null;
+      const mv = e => { if (!g) { if (y0 - e.clientY < 14 && Math.abs(e.clientX - x0) < 24) return; g = b.cloneNode(true); g.id = ''; g.classList.add('ghost'); g.style.width = b.offsetWidth + 'px'; document.body.append(g); b.classList.add('gone'); sel = id; goal = { kind: 'site', ok: () => true }; paint(); } g.style.transform = `translate(${e.clientX - b.offsetWidth / 2}px,${e.clientY - b.offsetHeight * .8}px)`; const k = site(e.clientX, e.clientY); for (const s of SITES) $('tag-' + s).classList.toggle('over', s === k); };
+      const end = e => { removeEventListener('pointermove', mv); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); if (!g) return; g.remove(); b.classList.remove('gone'); addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => removeEventListener('click', stop, true), 50); const k = e.type === 'pointerup' && site(e.clientX, e.clientY); if (k && answer) answer({ t: 'play', card: id, site: k }); else draw(); };
+      addEventListener('pointermove', mv); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    };
+  });
+}
+const stop = e => { e.stopPropagation(); e.preventDefault(); };
+const site = (x, y) => { const t = document.elementsFromPoint(x, y).find(e => SITES.includes(e.id?.slice(4)) && e.id.startsWith('tag-')); if (t) return t.id.slice(4); if (y > innerHeight - $('tray').offsetHeight) return null; const k = view.at(x, y); return SITES.includes(k) ? k : null; };
+
+view.on(k => {
+  hurry?.(); if (!G || G.over && !$('paper').hidden) return;
+  if (answer && goal?.kind === 'site' && SITES.includes(k) && goal.ok(k)) return answer(G.phase === 'inv' ? { site: k } : { t: 'play', card: sel, site: k });
+  if (k === 'inv') return info(D.inv); if (!k) { $('info').hidden = true; if (answer && sel) { sel = null; draw(); } return; } info(k);
+}, () => {});
+
+/* ---------- 場所とオーナーの説明 ---------- */
+function info(k) {
+  const b = $('info'); if (!SITES.includes(k)) {
+    const s = +k[1], p = G.seats[s], held = SITES.filter(x => D.sites[x].own === s), n = E.WEEKS;
+    b.innerHTML = `<button type="button" id="info-x">閉じる</button><h2>${CLUB[s].name}</h2><p>${p.w}勝${p.d}分${p.l}敗　得失点${p.gf - p.ga > 0 ? '+' : ''}${p.gf - p.ga}</p><p>握っている場所:${held.map(x => PLACE[x].name).join('、') || 'なし'}</p><p>使った汚い札:${Object.keys(p.used).filter(x => CARD[x].ev).map(x => `${CARD[x].name}${p.used[x] > 1 ? '×' + p.used[x] : ''}`).join('、') || 'なし'}</p>`;
+  } else { const S = D.sites[k]; b.innerHTML = `<button type="button" id="info-x">閉じる</button><h2>${PLACE[k].name}</h2><p>${PLACE[k].power}</p><ul>${S.n.map((n, i) => [n, i]).filter(x => x[0]).sort((a, c) => c[0] - a[0]).map(([n, i]) => `<li>${club(i)}<b>${n}</b>${S.own === i ? '握っている' : ''}</li>`).join('') || '<li>誰もいない</li>'}</ul>${D.inv === k ? '<p class="red">捜査官がいる</p>' : ''}`; }
+  b.hidden = false; $('info-x').onclick = () => { b.hidden = true; view.look(null); }; view.look(k);
 }
 
-/* ---------- 週の進行 ---------- */
-function begin(o) {
-  const seed = crypto.getRandomValues(new Int32Array(1))[0];
-  G = E.create(o, seed, meta.tip ? ['tip'] : []); enter(); save();
+/* ---------- 出来事を順に見せる ---------- */
+const WHY = { accuse: '告発', inv: '捜査官' };
+async function show(evs, id) {
+  const live = () => id === run;
+  for (let i = 0; i < evs.length && live(); i++) {
+    const e = evs[i];
+    if (e.t === 'week') { sync(); $('score').hidden = true; tray(`<b>第${e.week}週</b>${E.matches(G).map(([a, b]) => `<span class="vs">${club(a)}対${club(b)}</span>`).join('')}`, ''); await wait(1500); }
+    if (e.t === 'play') {
+      const c = CARD[e.k]; D.sites = structuredClone(G.sites); view.arc('s' + e.seat, e.site || 's' + (e.aim ?? e.seat), CLUB[e.seat].color);
+      say(`<img src="${art[e.k]}" alt="">${club(e.seat)}<b>${c.name}</b>${e.site ? PLACE[e.site].name + 'へ' : e.aim != null ? club(e.aim) + 'へ' : '証拠を1枚消した'}${e.cut.map(([s, n]) => `<small>${CLUB[s].name}の駒が${n}つ消えた</small>`).join('')}`);
+      D.ev = G.seats.map(p => p.ev + p.gain); await wait(e.seat === ME ? 350 : 500); if (!live()) return; paint(); await wait(e.seat === ME ? 500 : 950);
+    }
+    if (e.t === 'pass' && e.seat !== ME) { say(`${club(e.seat)}見送った`); paint(); await wait(650); }
+    if (e.t === 'match') { say(''); const rest = []; while (evs[i + 1] && ['proof', 'fall', 'bet'].includes(evs[i + 1].t)) rest.push(evs[++i]); await saturday(e.res, rest, live); if (!live()) return; }
+    if (e.t === 'inv') { D.inv = e.site; const o = evs[i + 1]?.t === 'proof' && evs[i + 1].why === 'inv' ? evs[++i] : null; say(`<b>捜査官</b>${e.by !== null ? club(e.by) + 'の手引きで' : ''}${PLACE[e.site].name}へ`); view.show(D); await wait(1500); if (!live()) return; if (o) { D.ev[o.seat]++; paint(); say(`${club(o.seat)}<b class="red">証拠+1</b>${PLACE[e.site].name}を握っていた`); await wait(1400); } }
+    if (e.t === 'blame') { D.ev[e.seat]--; D.ev[e.to]++; paint(); say(`${club(e.seat)}新聞で${club(e.to)}に証拠を1枚なすりつけた`); await wait(1600); }
+    if (e.t === 'clean') { sync(); say(''); market(false); await wait(500); }
+    if (e.t === 'take') { const b = $('m-' + e.i); if (b) { b.classList.add('taken'); b.insertAdjacentHTML('beforeend', `<span class="stamp" ${hue(e.seat)}>${CLUB[e.seat].name}</span>`); } await wait(e.seat === ME ? 500 : 800); if (!live()) return; D.market.splice(e.i, 1); if (G.phase === 'draft') market(false); }
+    if (e.t === 'trial') { await trial(live); return; }
+  }
+  if (live()) { say(''); if (!G.over && G.phase !== 'draft') sync(); }
 }
-function enter() {
-  document.body.classList.remove('titled'); $('title').hidden = true; view.drift(false); view.night(false); view.face(); M = null; sum = null; cur = null;
-  paint(); open(G.caught ? 'caught' : 'news');
-}
-function monday(first) { G.done = false; E.startWeek(G); if (first) G.news.unshift({ text: first, at: null, tone: 'bad' }); save(); paint(); open(G.caught ? 'caught' : 'news'); }
-function kick() {
-  open(null); M = E.kickoff(G); run = { t: 0, hold: 0, ask: null }; document.body.classList.add('night');
-  $('us').textContent = ME; $('them').textContent = M.opp; $('goals').textContent = '0 - 0'; $('clock').textContent = '0分'; $('call').textContent = M.home ? 'ホーム。笛が鳴った。' : `敵地、${M.opp}戦。笛が鳴った。`; $('score').hidden = false;
-  view.night(true); view.match(true, COLOR[M.opp]); view.look('match'); paint(); bar();
-}
-const tally = () => $('goals').textContent = `${M.a} - ${M.b}`;
-function beat(fast) { // 次の出来事を一つ
-  const e = E.step(G, M); run.t = e.t; $('clock').textContent = e.t + '分';
-  if (e.end) { M.over = true; $('clock').textContent = '終了'; $('call').textContent = M.a > M.b ? '勝った。' : M.a < M.b ? '負けた。' : '引き分け。'; view.lure(null); view.still(true); return bar(); }
-  if (e.ask) { const q = E.question(G, M, e); if (q) ask(e, q); return; }
-  $('call').textContent = e.text; if (e.at) view.pulse(e.at);
-  if (e.goal) { tally(); view.lure(e.goal * 7.7); }
-  run.hold = fast ? 0 : 2.1;
-}
-function ask(e, q) {
-  run.ask = e; const d = $('decide'); view.lure(e.ask === 'whistle' ? 6 : 0);
-  d.innerHTML = `<p>${q.text}</p><div>${['a', 'b'].map(k => `<button type="button" id="ans-${k}"><b>${q[k][0]}</b>${q[k][1]}</button>`).join('')}</div>`; d.hidden = false; $('bar').hidden = true;
-  const done = y => { const r = E.answer(G, M, e, y); d.hidden = true; run.ask = null; run.hold = 2.4; $('call').textContent = r.text; if (r.goal) { tally(); view.lure(r.goal * 7.7); } else view.lure(null); if (r.at) view.pulse(r.at); bar(); };
-  $('ans-a').onclick = () => done(true); $('ans-b').onclick = () => done(false);
-}
-function skip() { while (!M.over && !run.ask) beat(true); }
-view.on(k => { if (!G) return; if (M || locked()) return; open(k); }, dt => {
-  if (!M || M.over || run.ask) return;
-  if (run.hold > 0) { run.hold -= dt; if (run.hold <= 0) view.lure(null); return; }
-  run.t = Math.min(90, run.t + dt * 8); const n = M.ev[M.i];
-  if (run.t >= n.t) beat(); else $('clock').textContent = Math.floor(run.t) + '分';
-});
-function sunday() {
-  sum = { ...E.settle(G, M), a: M.a, b: M.b, opp: M.opp, home: M.home }; M = null; $('score').hidden = true; document.body.classList.remove('night'); view.match(false); view.night(false);
-  G.done = true; // 清算済み。ここで閉じても試合をやり直せないようにする
-  save(); paint(); cur = { k: 'sum' }; draw(); bar(); view.choose(null, true); view.look(null);
+function market(mine) {
+  const who = G.phase === 'draft' ? G.wait[0] : null;
+  tray(sel !== null && mine ? `<b>${CARD[G.market[sel].k].name}</b>${tell(G.market[sel].k)}` : `<b>${mine ? '札を1枚取る' : who != null ? CLUB[who].name + 'が選んでいる' : '日曜。新しい札'}</b><span>取った札は捨て札に入り、山札が切り直されると手に来る</span>`, `<div class="hand">${D.market.map((c, i) => `<button type="button" class="card ${c.k} ${mine && sel === i ? 'on' : ''}" id="m-${i}">${face(c.k)}</button>`).join('')}</div>`, mine && sel !== null ? '<button type="button" id="ok" class="main">これを取る</button>' : '');
+  D.market.forEach((c, i) => $('m-' + i).onclick = () => { if (mine) { sel = sel === i ? null : i; draw(); } }); if (mine) need('ok', 0, () => answer?.({ i: sel }));
 }
 
-/* ---------- 終わり ---------- */
-function ending() {
-  const p = G.over.paper, fresh = [];
-  const give = (k, t) => { if (!meta[k]) { meta[k] = true; fresh.push(t); } };
-  meta.runs++; meta.papers.unshift(p); meta.papers.length = Math.min(meta.papers.length, 40);
-  give('writer', '出自「記者くずれ」'); if (p.how === 'win' && !p.kills) give('priest', '出自「神父」'); if (p.how === 'arrest' || G.scapes) give('tip', '手口「密告する」');
-  store('meta', meta); store('save', null); sum = null; cur = null; draw(); view.choose(null, false); view.look(null); paint(); bar();
-  setTimeout(() => front(p, false, fresh), 700);
+/* ---------- 土曜 ---------- */
+async function saturday(res, rest, live) {
+  const r = res.find(r => r.a === ME || r.b === ME), o = res.find(x => x !== r), m = r.a === ME ? 0 : 1, f = 1 - m, foe = [r.a, r.b][f];
+  $('info').hidden = true; document.body.classList.add('night'); view.night(true, res.map(x => x.a)); view.match(true, r.a, r.a, r.b); view.look('s' + r.a);
+  $('us').innerHTML = club(ME); $('them').innerHTML = club(foe); $('goals').textContent = '–'; $('score').hidden = false;
+  let L = r.orig.map((cs, i) => cs.map(c => ({ ...c, val: CARD[c.k].pow || 0, off: false, by: i })));
+  const row = (i, open) => `<div class="pile ${i === m ? 'me' : ''}">${L[i].map(c => `<div class="card ${open ? c.k : 'back'} ${c.off ? 'off' : ''} ${c.hot ? 'hot' : ''}" id="d-${c.id}">${open ? `<img src="${art[c.k]}" alt=""><strong>${CARD[c.k].name}</strong><span class="val">${c.off ? '無効' : ['photo', 'accuse'].includes(c.k) && !c.val ? '効' : c.val}</span>` : ''}</div>`).join('') || '<p>伏せ札なし</p>'}</div>`;
+  const put = (open, title, sums) => tray(title, `<div class="duel">${row(m, open)}<div class="sum">${sums ? `<b>${sums[m]}</b><b>${sums[f]}</b>` : '<b>?</b><b>?</b>'}</div>${row(f, open)}</div>`, '', 'fight');
+  put(false, `<b>土曜の夜</b><span>${CLUB[ME].name}対${CLUB[foe].name}</span>`); await wait(1700); if (!live()) return;
+  const base = i => E.BASE - (E.holds(G, [r.a, r.b][1 - i], 'hospital') ? 1 : 0), calc = () => [0, 1].map(i => Math.max(0, base(i) + L[i].reduce((s, c) => s + (c.off ? 0 : c.val), 0)));
+  L.forEach((cs, i) => cs.forEach(c => { if (c.k === 'whistle' && D.sites.referee.own === [r.a, r.b][i]) c.val = 7; }));
+  put(true, '<b>同時にめくる</b>', calc()); for (const i of [0, 1]) for (const c of L[i]) { const from = { whistle: 'referee', chart: 'hospital', accuse: 'police', mole: 'press', photo: 'press' }[c.k]; if (from) view.arc(from, 's' + r.a, CLUB[[r.a, r.b][i]].color); }
+  await wait(1700); if (!live()) return;
+  const find = id => L.flat().find(c => c.id === id);
+  for (const s of r.steps) {
+    const who = s.side < 0 ? '' : club([r.a, r.b][s.side]); let t = ''; L.flat().forEach(c => c.hot = false);
+    if (s.k === 'photo') { const c = find(s.id); c.off = c.hot = true; t = `${who}写真で「${CARD[c.k].name}」を消した`; }
+    if (s.k === 'chart') { const c = find(s.id); c.val = 0; c.hot = true; t = `${who}診断書で「${CARD[c.k].name}」の力が0に`; }
+    if (s.k === 'mole') { if (s.side < 0) t = '内通者どうしが鉢合わせ、何も起きない'; else { const g = find(s.got), v = find(s.gave), i = s.side; L[i][L[i].indexOf(v)] = g; L[1 - i][L[1 - i].indexOf(g)] = v; g.hot = v.hot = true; if (g.k === 'whistle') g.val = D.sites.referee.own === [r.a, r.b][i] ? 7 : 5; t = `${who}内通者が「${CARD[g.k].name}」と「${CARD[v.k].name}」を入れ替えた`; } }
+    if (s.k === 'accuse') t = `${who}告発。相手の汚い札が見つかった`;
+    put(true, `<b>${t}</b>`, calc()); await wait(1700); if (!live()) return;
+  }
+  L.flat().forEach(c => c.hot = false); const win = r.win === ME, g = [r.goals[m], r.goals[f]];
+  put(true, `<b>${r.sum[m]}対${r.sum[f]}。${r.ref ? '笛が、審判協会を握る側に吹かれた。' : ''}${win ? '勝った' : r.win === null ? '引き分け' : '負けた'}</b>`, r.sum); $('goals').textContent = `${g[0]} - ${g[1]}`; if (r.win !== null) view.lure((r.win === r.a ? 1 : -1) * 5.6);
+  D.pts = G.seats.map(p => p.pts); view.look(null); await wait(600); if (!live()) return; paint();
+  const lines = rest.map(e => { if (e.t === 'proof') { D.ev[e.seat] += e.n; return `<li>${club(e.seat)}<b class="red">証拠+${e.n}</b>${CARD[e.why]?.name || WHY[e.why]}${e.why === 'accuse' ? 'された' : ''}</li>`; } if (e.t === 'fall') return `<li>${club(e.seat)}<b>勝点+2</b>負け筋</li>`; return `<li>${club(e.seat)}${e.hit ? '<b>勝点+1</b>賭けが当たった' : '賭けが外れた'}</li>`; });
+  D.ev = G.seats.map((p, i) => D.ev[i]); await wait(1500); if (!live()) return;
+  paint();
+  await new Promise(ok => { tray('<b>第' + D.week + '週の結果</b>', `<ul class="res"><li>${club(ME)}<b>${g[0]} - ${g[1]}</b>${club(foe)}</li><li>${club(o.a)}<b>${o.goals[0]} - ${o.goals[1]}</b>${club(o.b)}</li></ul><ul class="res small">${lines.join('')}</ul>`, '<button type="button" id="ok" class="main">日曜へ</button>'); $('ok').onclick = ok; });
+  document.body.classList.remove('night'); view.match(false); view.night(false); $('score').hidden = true;
 }
-function front(p, old, fresh = []) {
+
+/* ---------- 裁判と新聞 ---------- */
+async function trial(live) {
+  const o = G.over; D.ev = G.seats.map(p => p.ev); D.pts = G.seats.map(p => p.pts); D.sites = structuredClone(G.sites); paint(); store('save', null); say('');
+  tray(`<b>裁判</b><span>証拠が一番多いオーナーが逮捕される</span>`, `<ul class="res bars">${[...CLUB.keys()].sort((a, b) => D.ev[b] - D.ev[a]).map(i => `<li>${club(i)}<i style="--n:${D.ev[i]}"></i><b>${D.ev[i]}</b></li>`).join('')}</ul>`); await wait(2600); if (!live()) return;
+  if (o.jail !== null) { D.inv = 's' + o.jail; view.show(D); view.look('s' + o.jail); say(`<b>捜査官</b>${club(o.jail)}へ向かう`); await wait(2000); if (!live()) return; view.dead(o.jail); say(`${club(o.jail)}<b class="red">逮捕</b>`); await wait(2200); if (!live()) return; }
+  view.look('s' + o.win); say(`${club(o.win)}<b>優勝</b>`); await wait(2200); if (!live()) return; view.look(null); await wait(900); if (!live()) return;
+  const p = paper(); meta.papers.unshift(p); meta.papers.length = Math.min(40, meta.papers.length); store('meta', meta); front(p, false);
+}
+function paper() {
+  const o = G.over, N = i => CLUB[i].name, me = G.seats[ME], raw = E.ranking(G)[0], u = me.used, r = o.rank.indexOf(ME) + 1; let head, sub;
+  if (o.jail === ME) { head = raw === ME ? '首位のオーナー、逮捕' : 'サルディオのオーナー逮捕'; sub = raw === ME ? `優勝は${N(o.win)}に。勝点${me.pts}は記録から消える` : `優勝は${N(o.win)}。証拠${me.ev}枚が裁判所に積まれた`; }
+  else if (o.win === ME) { head = !me.ev ? '潔白の優勝' : raw === o.jail ? '繰り上げ優勝' : u.kill ? '消えた者たちと優勝杯' : u.whistle > 1 ? '買われた笛、買われた優勝' : u.lose ? '負けて獲った優勝' : 'サルディオ、優勝'; sub = raw === o.jail ? `首位だった${N(raw)}のオーナーは、祝賀会ではなく獄中へ` : o.jail === null ? '裁判所は、誰の名前も呼ばなかった' : `${N(o.jail)}のオーナーは証拠${G.seats[o.jail].ev}枚で逮捕`; }
+  else { head = `優勝は${N(o.win)}`; sub = `サルディオは${r}位。${o.jail === null ? '逮捕者は出なかった' : `${N(o.jail)}のオーナーは逮捕`}`; }
+  const T = { kill: l => l.site && `${PLACE[l.site].name}で人が消えた。${N(l.seat)}の車が目撃されている。`, crash: l => l.site ? `${PLACE[l.site].name}前の事故。${N(l.seat)}の関与が噂される。` : `${N(l.seat)}の対戦相手の車が、試合前に橋から落ちた。`, whistle: l => !l.site && `${N(l.seat)}の試合で、説明のつかない笛が吹かれた。`, chart: l => !l.site && `${N(l.seat)}の対戦相手に、存在しない病名の診断書。`, mole: l => !l.site && `${N(l.seat)}は、相手の作戦を前夜に知っていた。`, accuse: l => l.aim != null && `${N(l.seat)}が${N(l.aim)}の不正を告発した。`, blame: l => `${N(l.seat)}を追う記事が、なぜか${N(l.aim)}の記事に変わった。`, scape: l => `${N(l.seat)}の書類が、${N(l.aim)}の金庫から見つかった。`, lose: l => !l.site && `${N(l.seat)}は、負ける前から笑っていた。` }, W = ['kill', 'crash', 'scape', 'blame', 'lose', 'accuse', 'mole', 'whistle', 'chart'];
+  const seen = new Set(), body = G.log.filter(l => T[l.k]).sort((a, b) => W.indexOf(a.k) - W.indexOf(b.k)).map(l => [l.week, T[l.k](l), l.k]).filter(x => x[1] && !seen.has(x[1]) && seen.add(x[1])).filter((x, i, a) => a.slice(0, i).filter(y => y[2] === x[2]).length < 2).slice(0, 6).sort((a, b) => a[0] - b[0]).map(x => x.slice(0, 2));
+  return { head, sub, body: body.length ? body : [[6, '不正の痕跡は見つからなかった。']], table: o.rank.map((i, n) => [i, i === o.jail ? '逮捕' : n + 1 + '位', G.seats[i].pts, G.seats[i].ev]), r: o.jail === ME ? '逮捕' : r + '位', pts: me.pts };
+}
+function front(p, old) {
   const d = $('paper'); let img = ''; try { img = view.photo(); } catch { /* 写真なしで刷る */ }
-  d.innerHTML = `<article><header><b>サルディオ新報</b><span>第${p.week}週　月曜日</span></header><h2>${p.head}</h2><figure>${img ? `<img alt="サルディオの街" src="${img}">` : ''}<figcaption>${p.mine ? '優勝を祝う街。本紙は今季もクラブと共に歩んだ。'.replace('優勝を祝う', p.how === 'win' ? '優勝を祝う' : '静かな朝を迎えた') : 'スタジアムと市街。撮影は匿名の読者。'}</figcaption></figure><section><h3>${p.sub}</h3>${p.body.map(b => `<p><b>第${b[0]}週</b>${b[1]}</p>`).join('')}<p class="data">${p.score}、${p.rank}位。${ORIGIN[p.origin].name}としての10週間。</p></section></article>
-    <div class="after">${fresh.length ? `<p>次から選べる:${fresh.join('、')}</p>` : ''}${p.how === 'win' && !old ? '<p>第2章「首都」は、まだ刷り上がっていない。</p>' : ''}<button type="button" id="again">${old ? '閉じる' : '題名の画面へ'}</button></div>`;
-  d.hidden = false; d.scrollTop = 0; $('again').onclick = () => { d.hidden = true; if (!old) { G = null; title(); } };
+  $('tray').hidden = true; say(''); $('info').hidden = true; $('owners').hidden = true;
+  d.innerHTML = `<article><header><b>港湾日報</b><span>第6週　月曜日</span></header><h2>${p.head}</h2><figure>${img ? `<img alt="街の模型" src="${img}">` : ''}</figure><section><h3>${p.sub}</h3>${p.body.map(b => `<p><b>第${b[0]}週</b>${b[1]}</p>`).join('')}</section><table><thead><tr><th></th><th></th><th>勝点</th><th>証拠</th></tr></thead><tbody>${p.table.map(t => `<tr class="${t[0] === ME ? 'me' : ''}"><td>${t[1]}</td><td>${CLUB[t[0]].name}</td><td>${t[2]}</td><td>${t[3]}</td></tr>`).join('')}</tbody></table></article><div class="after">${old ? '' : '<button type="button" id="again">もう一度</button>'}<button type="button" id="to-title">${old ? '閉じる' : '題名の画面へ'}</button></div>`;
+  d.hidden = false; d.scrollTop = 0; $('to-title').onclick = () => { d.hidden = true; title(); }; if (!old) $('again').onclick = () => { d.hidden = true; begin(); };
 }
+
+/* ---------- 進行 ---------- */
+async function loop() {
+  const id = ++run; answer = null; let first = true;
+  while (G && !G.over && id === run) {
+    const w = E.waiting(G), s = w.find(i => i !== ME) ?? w[0]; let cmd;
+    if (first && G.phase === 'city' && !G.turn) { first = false; await show([{ t: 'week', week: G.week }], id); if (id !== run) return; }
+    first = false;
+    if (s === ME) { cmd = await ask(); if (id !== run) return; }
+    else { if (G.phase === 'city') { paint(); idle(s); await wait(420); if (id !== run) return; } if (G.phase === 'draft') { market(false); await wait(500); if (id !== run) return; } cmd = decide(E.seen(G, s), s, CLUB[s].nature); }
+    const ev = E.apply(G, s, cmd); store('save', G.over ? null : G); await show(ev, id);
+  }
+}
+const idle = s => tray(`<b>${CLUB[s].name}の番</b>`, handHtml(() => false, () => true), '', 'idle');
+function enter() { document.body.classList.remove('titled'); for (const k of ['title', 'side', 'paper', 'info']) $(k).hidden = true; $('owners').hidden = false; view.drift(false); view.night(false); view.match(false); view.show(null); view.face(); view.look(null); sel = null; picks = []; bet = null; sync(); loop(); }
+function begin() { G = E.create(crypto.getRandomValues(new Int32Array(1))[0]); store('save', G); enter(); }
 function title() {
-  M = null; sum = null; cur = null; draw(); bar(); $('status').hidden = true; $('score').hidden = true; $('decide').hidden = true; document.body.classList.remove('night'); document.body.classList.add('titled');
-  view.match(false); view.night(true); view.drift(true); view.choose(null, false); view.look(null); view.inv(null); $('title').hidden = false;
-  const s = load('save', null), ok = s?.v === 1 && !s.over;
-  if (s?.over) { G = s; document.body.classList.remove('titled'); $('title').hidden = true; view.night(false); view.drift(false); return ending(); }
-  $('menu').innerHTML = (ok ? `<button type="button" id="cont">続きから<span>第${s.week}週　${ORIGIN[s.origin].name}</span></button>` : '') + `<button type="button" id="new">${ok ? '新しく始める' : '始める'}</button><button type="button" id="old">過去の一面<span>${meta.papers.length ? meta.papers.length + '枚' : ''}</span></button>`;
-  if (ok) $('cont').onclick = () => { G = s; if (G.done && !G.caught) { G.done = false; E.startWeek(G); save(); } enter(); };
-  $('new').onclick = () => side('origin'); $('old').onclick = () => side('papers');
+  run++; hurry?.(); answer = null; G = null; for (const k of ['side', 'tray', 'info', 'owners', 'score', 'paper']) $(k).hidden = true; say(''); document.body.classList.remove('night'); document.body.classList.add('titled'); $('title').hidden = false;
+  view.show(null); view.match(false); view.tray(0); view.night(true, [0, 1, 2, 3]); view.drift(true); view.look(null);
+  const s = load('save', null), ok = s?.v === 2 && !s.over;
+  $('menu').innerHTML = (ok ? `<button type="button" id="cont">続きから<span>第${s.week}週</span></button>` : '') + `<button type="button" id="new">始める</button><button type="button" id="how">遊び方</button><button type="button" id="old">過去の一面<span>${meta.papers.length ? meta.papers.length + '枚' : ''}</span></button>`;
+  if (ok) $('cont').onclick = () => { G = s; enter(); }; $('new').onclick = begin; $('how').onclick = () => side('how'); $('old').onclick = () => side('papers');
 }
-function side(k) { cur = { k }; $('title').hidden = true; draw(); view.choose(null, true); }
-addEventListener('keydown', e => { if (e.key === 'Escape' && $('close')) $('close').click(); });
-paint(); title();
+const SIDE = {
+  how: () => `<h2>遊び方</h2><p>4人のオーナーが、6週の総当たりで勝点を争う。ただし最後の裁判で、<b>証拠を一番多く持つ者は逮捕され、失格になる</b>。</p>
+    <ol><li><b>月曜</b>札を5枚引く。</li><li><b>平日</b>順番に3枚ずつ街へ出す。駒が一番多い者が、その場所の力を使える。</li><li><b>金曜</b>残った札から2枚まで、試合に伏せる。</li><li><b>土曜</b>相手と同時にめくり、力の大きい側が勝つ。勝てば勝点3、引き分けは1。</li><li><b>日曜</b>捜査官が動く。順位の低い者から新しい札を取る。</li></ol>
+    <p>同じ札を街にも試合にも使える。街で使い切れば、試合が手薄になる。</p><h3>場所の力</h3><dl>${SITES.map(k => `<div><dt>${PLACE[k].name}</dt><dd>${PLACE[k].power}</dd></div>`).join('')}</dl><h3>札</h3><div class="all">${Object.keys(CARD).map(k => `<div class="card ${k}">${face(k)}<p>${tell(k)}</p></div>`).join('')}</div>`,
+  papers: () => `<h2>過去の一面</h2>${meta.papers.length ? `<ul class="old">${meta.papers.map((p, i) => `<li><button type="button" id="old-${i}" data-old="${i}"><b>${p.head}</b><span>${p.r}　勝点${p.pts}</span></button></li>`).join('')}</ul>` : '<p>まだ一枚もない。</p>'}`,
+  menu: () => `<h2>メニュー</h2><div class="list"><button type="button" id="m-how">遊び方と札の一覧</button><button type="button" id="m-fast">進む速さ<span>${meta.fast ? '速い' : '普通'}</span></button><button type="button" id="m-quit">題名の画面へ<span>続きから再開できる</span></button></div>`,
+};
+function side(k) {
+  const d = $('side'); d.innerHTML = `<button type="button" id="side-x">閉じる</button>${SIDE[k]()}`; d.hidden = false; d.scrollTop = 0; $('side-x').onclick = () => d.hidden = true;
+  if (k === 'menu') { $('m-how').onclick = () => side('how'); $('m-fast').onclick = () => { meta.fast = !meta.fast; store('meta', meta); side('menu'); }; $('m-quit').onclick = title; }
+  d.querySelectorAll('[data-old]').forEach(b => b.onclick = () => { d.hidden = true; $('title').hidden = true; front(meta.papers[b.dataset.old], true); });
+}
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('side').hidden) $('side').hidden = true; else if (sel !== null && answer) { sel = null; draw(); } } });
+$('toast').onclick = () => hurry?.(); addEventListener('resize', () => { if (!$('tray').hidden) view.tray($('tray').offsetHeight); });
+title();

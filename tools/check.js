@@ -1,50 +1,35 @@
-// ルールの自動検査と、難しさの測定
+// 自動対戦でルールの矛盾を探し、札と性格の強さを測る
 import * as E from '../js/engine.js';
-import { SITES, ORIGIN, PLACE } from '../js/data.js';
-const N = +process.argv[2] || 600;
-const assert = (c, m) => { if (!c) { console.error('失敗:', m); process.exit(1); } };
-const bots = {
-  何もしない: () => null,
-  でたらめ: (G, R) => { const T = ['stadium', 'inv', ...SITES, ...G.squad.map(p => p.id)].flatMap(t => E.options(G, t).filter(o => !o.no).map(o => [t, o])); if (!T.length) return null; const [t, o] = T[Math.floor(R() * T.length)]; return [t, o.id, o.pick?.[0]]; },
-  補強だけ: G => { const o = E.options(G, 'stadium')[0]; return o.no ? null : ['stadium', 'sign']; },
-  考えて打つ: G => {
-    const can = (t, id) => { const o = E.options(G, t).find(o => o.id === id); return o && !o.no; }, P = s => G.people[s];
-    const best = p => ['buy', 'threat', 'favor'].filter(w => can(p.site || p.id, w)).map(w => [w, E.chance(G, p, w) - (w === 'threat' ? .15 : w === 'buy' ? .08 : 0)]).sort((a, b) => b[1] - a[1])[0];
-    if (E.invHere(G)) for (const s of E.guess(G)) if (E.own(P(s)) && P(s).grudge > 40 && can(s, 'calm')) return [s, 'calm'];
-    if (G.file.length > 2 && can('press', 'use')) return ['press', 'use'];
-    if (G.file.length > 2 && can('police', 'use')) return ['police', 'use'];
-    if (can('referee', 'use')) return ['referee', 'use'];
-    const rf = P('referee'); if (rf.holder !== 'gone' && !E.own(rf) && !rf.pend) { if (!rf.known) return ['referee', 'probe']; const b = best(rf); if (b && b[1] > .4) return ['referee', b[0]]; }
-    if (G.week < 8) for (const p of [...G.squad].sort((a, b) => b.skill - a.skill)) if (!E.own(p) && !p.pend && !p.out && can(p.id, 'favor')) return [p.id, 'favor'];
-    if (can('hospital', 'use')) return ['hospital', 'use'];
-    for (const s of ['referee', 'hospital', 'press', 'port', 'police']) { const p = P(s); if (p.holder === 'gone' || E.own(p) || p.pend) continue; if (!p.known && can(s, 'probe')) return [s, 'probe']; const b = best(p); if (b && b[1] > .5) return [s, b[0]]; }
-    if (G.money < 40 && can('port', 'use')) return ['port', 'use'];
-    if (G.money > 50 && can('stadium', 'sign')) return ['stadium', 'sign'];
-    if (G.money > 40 && can('stadium', 'bribe')) return ['stadium', 'bribe'];
-    for (const p of G.squad) { if (E.own(p) || p.pend || p.out) continue; if (can(p.id, 'favor') && G.money > 25) return [p.id, 'favor']; }
-    for (const p of E.held(G)) if (p.grudge > 35 && can(p.site, 'calm')) return [p.site, 'calm'];
-    return null;
-  },
+import { decide } from '../js/bot.js';
+import { SITES, CARD } from '../js/cards.js';
+const N = +process.argv[2] || 1000, ok = (c, m) => { if (!c) { console.error('失敗:', m); process.exit(1); } };
+const proofs = p => [...p.deck, ...p.hand, ...p.disc, ...p.hid].filter(c => c.k === 'proof').length;
+const mix = [['bold', 'careful', 'sly', 'rand'], ['careful', 'sly', 'rand', 'bold'], ['sly', 'rand', 'bold', 'careful'], ['rand', 'bold', 'careful', 'sly']];
+const T = {}, C = {}, seatWin = [0, 0, 0, 0], own = Object.fromEntries(SITES.map(k => [k, 0])); let cmds = 0, evs = 0, flip = 0, winEv = 0, draws = 0, games = 0, topEv = 0;
+const randomCmd = (V, s, R) => {
+  const h = V.seats[s].hand, pick = a => a[Math.floor(R() * a.length)];
+  if (V.phase === 'toss') return { card: pick(h).id };
+  if (V.phase === 'city') { const c = pick(h); return c && E.canPlay(V, s, c, 'port') ? { t: 'play', card: c.id, site: pick(SITES), aim: (s + 1 + Math.floor(R() * 3)) % 4 } : { t: 'pass' }; }
+  if (V.phase === 'hide') return { cards: h.filter(c => !['proof', 'kill'].includes(c.k)).slice(0, 2).map(c => c.id) };
+  if (V.phase === 'inv') return { site: pick(SITES.filter(k => k !== V.inv)) };
+  if (V.phase === 'blame') return { seat: (s + 1) % 4 };
+  return { i: Math.floor(R() * V.market.length) };
 };
-const sane = G => { assert(Number.isFinite(G.money) && G.hands >= 0, '資金か手数が壊れた'); for (const s of SITES) { const p = G.people[s]; assert(p.grudge >= 0 && p.grudge <= 110 && !(E.own(p) && !p.how), `${s}の状態 ${JSON.stringify(p)}`); } };
-for (const [label, bot] of Object.entries(bots)) for (const o of Object.keys(ORIGIN)) {
-  const c = { win: 0, fail: 0, arrest: 0, broke: 0 }; let scape = 0, file = 0, pts = 0, top = 0;
-  for (let k = 0; k < N; k++) {
-    let G = E.create(o, k * 7919 + 13, ['tip']), s = k + 1; const R = () => (s = (s * 16807) % 2147483647) / 2147483647;
-    while (!G.over) {
-      G = JSON.parse(JSON.stringify(G));
-      while (G.caught) { const h = E.held(G); if (!h.length) E.finish(G, 'arrest'); else { E.betray(G, h[0].site); scape++; } if (G.over) break; }
-      if (G.over) break;
-      for (let a; G.hands && !G.caught && (a = bot(G, R));) { const h = G.hands; E.act(G, ...a); assert(G.hands === h - 1, `手が減らない ${a}`); sane(G); }
-      if (G.caught) continue;
-      const M = E.kickoff(G); let last = 0;
-      for (;;) { const e = E.step(G, M); assert(e.t >= last, '試合の時刻が戻った'); last = e.t; if (e.end) break; if (e.ask && E.question(G, M, e)) E.answer(G, M, e, e.ask === 'whistle' || label === 'でたらめ'); }
-      E.settle(G, M); sane(G); if (!G.over && !G.caught) E.startWeek(G); else if (!G.over && G.week >= 10) continue; else if (!G.over) { while (G.caught) { const h = E.held(G); if (!h.length) E.finish(G, 'arrest'); else { E.betray(G, h[0].site); scape++; } if (G.over) break; } if (!G.over) E.startWeek(G); }
-    }
-    assert(G.table.reduce((a, t) => a + t.gf - t.ga, 0) === 0, '得失点が合わない'); assert(G.over.paper.head && G.over.paper.body.length, '一面が空');
-    if (G.over.how === 'win' || G.over.how === 'fail') assert(G.results.length === 10 && G.table.every(t => t.w + t.d + t.l === 10), '試合数が合わない');
-    pts += G.table[0].p; top += Math.max(...G.table.slice(1).map(t => t.p)); c[G.over.how]++; file += G.file.length;
+for (let g = 0; g < N; g++) {
+  let G = E.create(g * 7919 + 5), q = g + 1; const R = () => (q = q * 16807 % 2147483647) / 2147483647, who = mix[g % 4]; let guard = 0;
+  while (!G.over) {
+    const s = E.waiting(G)[0]; ok(s !== undefined && ++guard < 300, '進まなくなった ' + G.phase);
+    const V = E.seen(G, s); ok(V.seats.every((p, i) => p.deck === null && (i === s || !p.hand && !p.hid)), '他人の手札が見えている');
+    if (g % 5 === 0) G = JSON.parse(JSON.stringify(G));
+    const hadWeek = G.week; E.apply(G, s, who[s] === 'rand' ? randomCmd(V, s, R) : decide(V, s, who[s], R)); cmds++;
+    G.seats.forEach((p, i) => ok(proofs(p) === p.ev && p.gain >= 0, `証拠の枚数が合わない 席${i} ${proofs(p)} ${p.ev}`)); for (const k of SITES) { ok(G.sites[k].n.every(n => n >= 0), '駒が負'); if (G.phase === 'hide' && G.wait.length === 4 && G.sites[k].own !== null) own[k]++; }
+    if (G.week !== hadWeek) for (const r of G.match) { games++; if (r.win === null) draws++; }
   }
-  const pc = n => String(Math.round(n / N * 100)).padStart(3) + '%';
-  console.log(label.padEnd(6, '　'), ORIGIN[o].name.padEnd(6, '　'), `優勝${pc(c.win)} 届かず${pc(c.fail)} 逮捕${pc(c.arrest)} 破産${pc(c.broke)} 身代わり/回 ${(scape / N).toFixed(2)} 勝点${(pts / N).toFixed(1)} 他の最高${(top / N).toFixed(1)}`);
+  ok(G.seats.reduce((a, p) => a + p.gf - p.ga, 0) === 0 && G.seats.every(p => p.w + p.d + p.l === 6), '戦績が合わない');
+  const raw = E.ranking(G)[0]; if (raw === G.over.jail) flip++; seatWin[G.over.win]++; evs += G.seats.reduce((a, p) => a + p.ev, 0) / 4; winEv += G.seats[G.over.win].ev; topEv += Math.max(...G.seats.map(p => p.ev));
+  G.seats.forEach((p, s) => { const t = T[who[s]] ??= { win: 0, jail: 0, pts: 0, ev: 0 }; t.win += G.over.win === s; t.jail += G.over.jail === s; t.pts += p.pts; t.ev += p.ev; for (const k in p.used) if (who[s] !== 'rand') { const c = C[k] ??= [0, 0, 0]; c[0]++; c[1] += G.over.win === s; c[2] += p.used[k]; } });
 }
+const pc = x => (x * 100).toFixed(0).padStart(3) + '%';
+for (const k in T) console.log(k.padEnd(8), '優勝', pc(T[k].win / N), '逮捕', pc(T[k].jail / N), '勝点', (T[k].pts / N).toFixed(1), '証拠', (T[k].ev / N).toFixed(1));
+console.log('席ごとの優勝', seatWin.map(x => pc(x / N)).join(' '), '| 裁判で首位が入れ替わる', pc(flip / N), '| 証拠 平均', (evs / N).toFixed(1), '最多', (topEv / N).toFixed(1), '優勝者', (winEv / N).toFixed(1), '| 引き分け', pc(draws / games), '| 命令/回', (cmds / N).toFixed(0));
+console.log('札を使った席の優勝率(使った回数):', Object.entries(C).sort((a, b) => b[1][1] / b[1][0] - a[1][1] / a[1][0]).map(([k, c]) => `${CARD[k].name}${pc(c[1] / c[0])}(${(c[2] / N).toFixed(1)})`).join(' '));

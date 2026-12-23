@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>買われた笛</title>
-<meta name="claude:search" content="買われた笛。港町のサッカークラブのオーナーになり、審判や署長や編集長の弱みを握って、10週で首位を目指す戦略ゲーム。白い建築模型の街の上で、買収、脅迫、八百長、捜査官との駆け引きを進め、最後は新聞の一面で終わる。Dark football club owner strategy game on a 3D city model, replayable.">
+<meta name="claude:search" content="買われた笛。港町の4つのサッカークラブのオーナーが争う、カードとボードのゲーム。手札を街に出して審判協会や警察署を奪い合い、残りの札を試合に伏せて同時にめくる。汚い札ほど証拠が増え、最後に証拠が最も多い者は逮捕される。白い建築模型の街が盤になる。Deck-building board game, football corruption, 3D city model.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;700&family=Shippori+Mincho+B1:wght@500;800&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -13,14 +13,12 @@
 <body class="titled">
 <canvas id="view" aria-label="街の模型。ドラッグで回転、ホイールやピンチで拡大"></canvas>
 <div id="labels"></div>
-<div id="status" hidden></div>
-<section id="score" hidden aria-live="polite">
-  <div class="line"><b id="us"></b><output id="goals">0 - 0</output><b id="them"></b><time id="clock">0分</time></div>
-  <p id="call"></p>
-</section>
-<aside id="panel" hidden></aside>
-<div id="decide" hidden></div>
-<footer id="bar" hidden></footer>
+<header id="owners" hidden></header>
+<p id="toast" hidden aria-live="polite"></p>
+<section id="score" hidden><div class="line"><b id="us"></b><output id="goals"></output><b id="them"></b></div></section>
+<aside id="info" hidden></aside>
+<section id="tray" hidden></section>
+<aside id="side" hidden></aside>
 <main id="title"><h1>買われた笛</h1><nav id="menu"></nav></main>
 <div id="paper" hidden></div>
 <p id="wait">模型を組み立てています</p>
